@@ -30,7 +30,7 @@ export function siteUrl(requestUrl: string): string {
  * the magic link itself proves control of the inbox. An address that already
  * exists is left untouched.
  */
-async function ensureUser(email: string): Promise<void> {
+export async function ensureUser(email: string): Promise<void> {
   const admin = supabaseAdmin();
   const { error } = await admin.auth.admin.createUser({
     email,
@@ -47,15 +47,11 @@ async function ensureUser(email: string): Promise<void> {
 }
 
 /**
- * Mint a single-use sign-in URL for an approved address.
+ * Mint a single-use `token_hash` for an address, suitable for verifyOtp.
  *
  * Throws if Supabase rejects the request; callers decide whether that's fatal.
  */
-export async function createMagicLink(
-  email: string,
-  origin: string,
-  next = "/"
-): Promise<string> {
+export async function mintTokenHash(email: string): Promise<string> {
   await ensureUser(email);
 
   const { data, error } = await supabaseAdmin().auth.admin.generateLink({
@@ -69,8 +65,19 @@ export async function createMagicLink(
     );
   }
 
+  return data.properties.hashed_token;
+}
+
+/** Mint a single-use sign-in URL for an approved address. */
+export async function createMagicLink(
+  email: string,
+  origin: string,
+  next = "/"
+): Promise<string> {
+  const hashedToken = await mintTokenHash(email);
+
   const url = new URL("/auth/confirm", origin);
-  url.searchParams.set("token_hash", data.properties.hashed_token);
+  url.searchParams.set("token_hash", hashedToken);
   url.searchParams.set("type", "magiclink");
   url.searchParams.set("next", next);
   return url.toString();

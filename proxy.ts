@@ -1,6 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 import { AUTH_CONFIG } from "@/lib/config";
+import { mintTokenHash } from "@/lib/magicLink";
+
+/**
+ * Email login is disabled for now (it kept failing whenever the Supabase
+ * project was paused). Every visitor without a session is transparently
+ * signed into this one shared account instead, so `currentUser()`/`auth.uid()`
+ * still resolve everywhere downstream (RLS, `user_id` NOT NULL columns) — the
+ * app just never shows anyone a login screen. /login and the magic-link
+ * routes still work if someone signs in as themselves (e.g. the admin, to
+ * reach /admin, which checks ADMIN_EMAIL independently of this).
+ */
+const SHARED_VISITOR_EMAIL = "shared-visitor@login-disabled.local";
 
 /**
  * Gate every route behind a Supabase session, and refresh that session on the
@@ -54,8 +66,8 @@ export async function proxy(request: NextRequest) {
   // unhandled that propagates out of the proxy, so a transient Supabase
   // outage turns every route in the app into an opaque 500 with nothing in
   // the logs identifying auth as the cause. Caught and treated as "not
-  // signed in": still fails closed, but the user gets the login page and the
-  // reason is recorded.
+  // signed in": falls through to the shared-visitor sign-in below, and the
+  // reason is recorded either way.
   let user = null;
   try {
     ({
@@ -69,9 +81,25 @@ export async function proxy(request: NextRequest) {
   }
 
   if (!user) {
-    const loginUrl = new URL("/login", request.url);
-    loginUrl.searchParams.set("from", pathname);
-    return NextResponse.redirect(loginUrl);
+    try {
+      const tokenHash = await mintTokenHash(SHARED_VISITOR_EMAIL);
+      const { data, error } = await supabase.auth.verifyOtp({
+        type: "magiclink",
+        token_hash: tokenHash,
+      });
+      if (error) throw error;
+      user = data.user;
+    } catch (err) {
+      console.error(
+        `[proxy] shared-visitor sign-in failed for ${pathname}:`,
+        err instanceof Error ? err.message : err
+      );
+    }
+  }
+
+  if (!user) {
+    // Fail closed: same posture as the missing-env-var case above.
+    return new NextResponse("Authentication is temporarily unavailable.", { status: 500 });
   }
 
   return response;
